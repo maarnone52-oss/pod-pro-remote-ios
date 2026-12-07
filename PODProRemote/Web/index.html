@@ -271,6 +271,13 @@ body.compatta .ptr::before{top:5px;width:2px;height:10px;margin-left:-1px}
 body.compatta .bpmrow .lcd span{font-size:24px}
 body.compatta .bpmrow .rb.pm{min-width:34px;font-size:15px;padding:5px 8px}
 
+/* ---- Backup e ripristino ---- */
+.memstat{flex-basis:100%;font:13px var(--mono);color:#fff;min-height:1em}
+.memstat:empty{display:none}
+.restorebox{flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px;border-radius:6px;background:rgba(0,0,0,.4);color:#fff;font-size:14px}
+.restorebox span{flex-basis:100%}
+.restorebox[hidden]{display:none}
+.rb:disabled{opacity:.5}
 /* ---- Finestra principale ferma in alto; le pagine scorrono solo nello spazio sotto ---- */
 html,body{height:100%}
 body,body.compatta{padding-block:0;overflow:hidden;display:flex;flex-direction:column}
@@ -369,7 +376,13 @@ body.compatta .scroller{gap:8px;padding-top:8px}
         <span class="sep"></span>
         <button class="rb" id="backup" data-t>Backup memoria POD</button>
         <button class="rb" id="restore" data-t>Ripristina backup</button>
-        <input type="file" id="restoreFile" accept=".syx" hidden>
+        <input type="file" id="restoreFile" hidden>
+        <span class="memstat" id="memStatus" aria-live="polite"></span>
+        <div class="restorebox" id="restoreBox" hidden>
+          <span id="restoreMsg"></span>
+          <button class="rb red" id="restoreOk" data-t>Conferma ripristino</button>
+          <button class="rb" id="restoreNo" data-t>Annulla</button>
+        </div>
       </div>
     </div>
     <div class="ear r"><span class="screw"></span><span class="screw"></span></div>
@@ -452,6 +465,16 @@ const $=id=>document.getElementById(id);
 // ---- Lingua: italiano / inglese ----
 // Le chiavi sono i testi italiani; POD_EN contiene la traduzione inglese.
 const POD_EN={
+"Per il backup serve anche il MIDI In collegato al MIDI OUT del POD.":"Backup also needs MIDI In connected to the POD's MIDI OUT.",
+"Backup della memoria del POD: lettura dei 36 canali…":"POD memory backup: reading the 36 channels…",
+"Backup: canale {c} ({n} di 36)…":"Backup: channel {c} ({n} of 36)…","Backup completo: 36 canali.":"Backup complete: 36 channels.",
+"Backup completo: 36 canali ({n} byte). Scegli dove salvare {f}.":"Backup complete: 36 channels ({n} bytes). Choose where to save {f}.",
+"Backup interrotto al canale {c}: il POD non ha risposto. Riprova.":"Backup stopped at channel {c}: the POD did not answer. Try again.",
+"{f}: {n} canali. Il ripristino sovrascrive questi canali nella memoria del POD.":"{f}: {n} channels. Restoring overwrites these channels in the POD's memory.",
+"Conferma ripristino":"Confirm restore","Annulla":"Cancel","Non riesco a leggere il file.":"Can't read the file.",
+"Ripristino annullato.":"Restore cancelled.","Ripristino: canale {c} ({n} di {t})…":"Restore: channel {c} ({n} of {t})…",
+"Ripristino dei 36 canali…":"Restoring the 36 channels…","Ripristino completato.":"Restore complete.",
+"Ripristino completato: {n} canali scritti nel POD.":"Restore complete: {n} channels written to the POD.",
 "Tempo del delay":"Delay tempo","BPM meno":"BPM down","BPM più":"BPM up","{ms} ms · sul POD {r} BPM":"{ms} ms · on the POD {r} BPM",
 "Compatta":"Compact","Pagine":"Pages","Effetti":"Effects","Canali":"Channels","Preset":"Presets",
 "Messaggi":"Messages","Tutto":"All",
@@ -793,7 +816,7 @@ function onMsg(e){
   if(st===0xC0&&(d[0]&0x0F)===ch()){const n=d[1];current=n;markPreset(n);if(n>0)$("slot").value=n;scheduleRead();return}
   // manopola girata sul POD: aggiorna il comando corrispondente
   if(st===0xB0&&(d[0]&0x0F)===ch()){applyIncomingCC(d[1],d[2]);return}
-  if(d[0]===0xF0&&d[1]===0&&d[2]===1&&d[3]===0x0C&&d[4]===1&&d[5]===1&&waiter&&waiter.op===d[6]){
+  if(d[0]===0xF0&&d[1]===0&&d[2]===1&&d[3]===0x0C&&d[4]===1&&d[5]===1&&waiter&&waiter.op===d[6]&&(!waiter.test||waiter.test(d))){
     const w=waiter;waiter=null;w.res(d);
   }
 }
@@ -820,6 +843,7 @@ function parseProgram(b){
 let readTimer=null,lastRaw=null;
 function scheduleRead(){clearTimeout(readTimer);readTimer=setTimeout(()=>readFromPod(true),250)}
 async function readFromPod(auto){
+  if(typeof memBusy!=="undefined"&&memBusy)return false;
   if(!out||!inp||!sysexOK){
     if(!auto)log(podTr("Per leggere dal POD servono MIDI Out e MIDI In collegati e il SysEx attivo."));
     return false;
@@ -861,39 +885,77 @@ $("podsave").onclick=async()=>{
   }catch(err){log(podTr(NOREPLY))}
 };
 
-// Backup: scarica tutti i 36 canali in un file .syx
+// ---- Backup e ripristino della memoria del POD ----
+// Backup: chiede al POD i 36 canali uno per uno (152 byte ciascuno, formato documentato)
+// e li salva in un unico file .syx. Ripristino: rimanda al POD gli stessi messaggi.
+let memBusy=false;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function memStatus(t){$("memStatus").textContent=t||""}
+function waitProg(p,ms){
+  return new Promise((res,rej)=>{waiter={op:0x00,test:d=>d[7]===p&&d.length===152,res};
+    setTimeout(()=>{if(waiter&&waiter.op===0x00){waiter=null;rej()}},ms)});
+}
+async function dumpProgram(p){
+  for(let t=0;t<2;t++){const w=waitProg(p,2000);out.send([...HDR,0x00,0x00,p,0xF7]);try{return await w}catch(e){}}
+  throw new Error("timeout");
+}
 $("backup").onclick=async()=>{
-  if(!sysReady())return;
-  const wait=waitFor(0x02,10000);
-  out.send([...HDR,0x00,0x02,0xF7]);log(podTr("Richiesta backup dei 36 canali…"));
+  if(memBusy||!sysReady())return;
+  if(!inp){log(podTr("Per il backup serve anche il MIDI In collegato al MIDI OUT del POD."));return}
+  memBusy=true;$("backup").disabled=true;const parts=[];
   try{
-    const d=await wait;
+    log(podTr("Backup della memoria del POD: lettura dei 36 canali…"));
+    for(let p=0;p<36;p++){memStatus(podT("Backup: canale {c} ({n} di 36)…",{c:pname(p+1),n:p+1}));parts.push(await dumpProgram(p))}
+    const all=new Uint8Array(parts.reduce((n,d)=>n+d.length,0));let o=0;parts.forEach(d=>{all.set(d,o);o+=d.length});
     const name="arnoguitar-backup-"+new Date().toISOString().slice(0,10)+".syx";
-    saveFile(new Blob([d],{type:"application/octet-stream"}),name);
-    log(podT("Backup ricevuto ({n} byte): scegli dove salvare {f}.",{n:d.length,f:name}));
-  }catch(err){log(podTr(NOREPLY))}
+    saveFile(new Blob([all],{type:"application/octet-stream"}),name);
+    memStatus(podTr("Backup completo: 36 canali."));
+    log(podT("Backup completo: 36 canali ({n} byte). Scegli dove salvare {f}.",{n:all.length,f:name}));
+  }catch(err){
+    memStatus("");
+    log(parts.length?podT("Backup interrotto al canale {c}: il POD non ha risposto. Riprova.",{c:pname(parts.length+1)}):podTr(NOREPLY));
+  }finally{memBusy=false;$("backup").disabled=false}
 };
-
-// Ripristino: rimanda al POD un file di backup
-$("restore").onclick=()=>{
-  const b=$("restore");
-  if(b.dataset.armed&&pendingRestore){
-    delete b.dataset.armed;b.textContent=podTr("Ripristina backup");
-    if(!sysReady())return;
-    out.send(pendingRestore);log(podT("Backup inviato al POD ({n} byte).",{n:pendingRestore.length}));pendingRestore=null;return;
-  }
-  $("restoreFile").click();
-};
+// Divide un file .syx nei singoli messaggi SysEx
+function splitSysex(d){const out=[];let st=-1;for(let i=0;i<d.length;i++){if(d[i]===0xF0)st=i;else if(d[i]===0xF7&&st>=0){out.push(d.slice(st,i+1));st=-1}}return out}
+const isPodMsg=m=>m.length>8&&HDR.every((v,i)=>m[i]===v)&&m[5]===1;
+function parseBackup(d){
+  const msgs=splitSysex(d).filter(isPodMsg);
+  const progs=msgs.filter(m=>m[6]===0&&m.length===152&&m[7]<36);
+  if(progs.length){const byCh=new Map();progs.forEach(m=>byCh.set(m[7],m));return{kind:"prog",msgs:[...byCh.values()].sort((x,y)=>x[7]-y[7])}}
+  const all=msgs.find(m=>m[6]===2&&m.length>1000);   // backup fatti con le versioni precedenti
+  return all?{kind:"all",msgs:[all]}:null;
+}
+$("restore").onclick=()=>{if(!memBusy)$("restoreFile").click()};
 $("restoreFile").onchange=e=>{
   const f=e.target.files[0];if(!f)return;const rd=new FileReader();
   rd.onload=()=>{
-    const d=new Uint8Array(rd.result);e.target.value="";
-    const ok=d.length>100&&HDR.every((v,i)=>d[i]===v)&&d[5]===1&&d[6]===2&&d[d.length-1]===0xF7;
-    if(!ok){log(podTr("Questo file non è un backup del POD Pro creato da questa pagina."));return}
-    pendingRestore=d;log(podT("File {f} pronto. Premi di nuovo per confermare: sovrascrive tutti i 36 canali.",{f:f.name}));
-    armButton($("restore"),podTr("Conferma ripristino 36 canali"),8000,podTr("Ripristina backup"));
+    e.target.value="";
+    const b=parseBackup(new Uint8Array(rd.result));
+    if(!b){pendingRestore=null;$("restoreBox").hidden=true;log(podTr("Questo file non è un backup del POD Pro creato da questa pagina."));return}
+    pendingRestore=b;
+    $("restoreMsg").textContent=podT("{f}: {n} canali. Il ripristino sovrascrive questi canali nella memoria del POD.",{f:f.name,n:b.kind==="prog"?b.msgs.length:36});
+    $("restoreBox").hidden=false;
   };
+  rd.onerror=()=>log(podTr("Non riesco a leggere il file."));
   rd.readAsArrayBuffer(f);
+};
+$("restoreNo").onclick=()=>{pendingRestore=null;$("restoreBox").hidden=true;log(podTr("Ripristino annullato."))};
+$("restoreOk").onclick=async()=>{
+  if(!pendingRestore||memBusy||!sysReady())return;
+  const b=pendingRestore;pendingRestore=null;$("restoreBox").hidden=true;memBusy=true;$("restore").disabled=true;
+  const tot=b.kind==="prog"?b.msgs.length:36;
+  try{
+    if(b.kind==="prog"){
+      for(let i=0;i<b.msgs.length;i++){const m=b.msgs[i];
+        memStatus(podT("Ripristino: canale {c} ({n} di {t})…",{c:pname(m[7]+1),n:i+1,t:tot}));out.send(m);await sleep(200)}
+    }else{memStatus(podTr("Ripristino dei 36 canali…"));out.send(b.msgs[0]);await sleep(3000)}
+    memStatus(podTr("Ripristino completato."));
+    log(podT("Ripristino completato: {n} canali scritti nel POD.",{n:tot}));
+  }finally{memBusy=false;$("restore").disabled=false}
+  // richiama il canale attuale: il pannello mostra subito i valori ripristinati
+  const n=current>0?current:1;current=n;markPreset(n);$("slot").value=n;pc(n,"preset "+pname(n));
+  await sleep(300);readFromPod(false);
 };
 
 // Salvataggio file: nell'app iOS ci pensa l'app; in un browser per iPhone/iPad
