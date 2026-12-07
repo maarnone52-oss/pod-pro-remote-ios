@@ -808,8 +808,9 @@ function sysReady(){
   if(!sysexOK){log(podTr("SysEx non disponibile: chiudi e riapri l'app."));return false}
   return true;
 }
-function waitFor(op,ms){
-  return new Promise((res,rej)=>{waiter={op,res};setTimeout(()=>{if(waiter&&waiter.op===op){waiter=null;rej()}},ms)});
+// Ogni attesa ha il suo timer, che annulla solo l'attesa che lo ha creato (mai quella di un'altra richiesta).
+function waitFor(op,ms,test){
+  return new Promise((res,rej)=>{const me={op,res,test};waiter=me;setTimeout(()=>{if(waiter===me){waiter=null;rej()}},ms)});
 }
 function onMsg(e){
   const d=e.data,st=d[0]&0xF0;
@@ -894,12 +895,9 @@ let memBusy=false,lastBackup=null;
 $("saveBackup").onclick=()=>{if(lastBackup){saveFile(lastBackup.blob,lastBackup.name);log(podT("Scegli dove salvare {f}.",{f:lastBackup.name}))}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function memStatus(t){$("memStatus").textContent=t||""}
-function waitProg(p,ms){
-  return new Promise((res,rej)=>{waiter={op:0x00,test:d=>d[7]===p&&d.length===152,res};
-    setTimeout(()=>{if(waiter&&waiter.op===0x00){waiter=null;rej()}},ms)});
-}
+function waitProg(p,ms){return waitFor(0x00,ms,d=>d[7]===p&&d.length===152)}
 async function dumpProgram(p){
-  for(let t=0;t<2;t++){const w=waitProg(p,2000);out.send([...HDR,0x00,0x00,p,0xF7]);try{return await w}catch(e){}}
+  for(let t=0;t<3;t++){const w=waitProg(p,3000);out.send([...HDR,0x00,0x00,p,0xF7]);try{return await w}catch(e){}}
   throw new Error("timeout");
 }
 $("backup").onclick=async()=>{
