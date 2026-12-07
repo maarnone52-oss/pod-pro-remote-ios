@@ -58,5 +58,8 @@
     return nativeClick.call(this);
   };
 
-  window.podNative = { bluetooth: function () { post({ cmd: "bluetooth" }); } };
+  window.podNative = {
+    bluetooth: function () { post({ cmd: "bluetooth" }); },
+    save: function (name, base64) { post({ cmd: "save", name: name, base64: base64 }); }
+  };
 })();

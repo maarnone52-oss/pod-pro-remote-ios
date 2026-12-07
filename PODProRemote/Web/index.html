@@ -376,6 +376,7 @@ body.compatta .scroller{gap:8px;padding-top:8px}
         <span class="sep"></span>
         <button class="rb" id="backup" data-t>Backup memoria POD</button>
         <button class="rb" id="restore" data-t>Ripristina backup</button>
+        <button class="rb red" id="saveBackup" data-t hidden>Salva il backup</button>
         <input type="file" id="restoreFile" hidden>
         <span class="memstat" id="memStatus" aria-live="polite"></span>
         <div class="restorebox" id="restoreBox" hidden>
@@ -465,6 +466,7 @@ const $=id=>document.getElementById(id);
 // ---- Lingua: italiano / inglese ----
 // Le chiavi sono i testi italiani; POD_EN contiene la traduzione inglese.
 const POD_EN={
+"Salva il backup":"Save the backup","Scegli dove salvare {f}.":"Choose where to save {f}.","Non riesco a preparare il file da salvare.":"Can't prepare the file to save.",
 "Per il backup serve anche il MIDI In collegato al MIDI OUT del POD.":"Backup also needs MIDI In connected to the POD's MIDI OUT.",
 "Backup della memoria del POD: lettura dei 36 canali…":"POD memory backup: reading the 36 channels…",
 "Backup: canale {c} ({n} di 36)…":"Backup: channel {c} ({n} of 36)…","Backup completo: 36 canali.":"Backup complete: 36 channels.",
@@ -888,7 +890,8 @@ $("podsave").onclick=async()=>{
 // ---- Backup e ripristino della memoria del POD ----
 // Backup: chiede al POD i 36 canali uno per uno (152 byte ciascuno, formato documentato)
 // e li salva in un unico file .syx. Ripristino: rimanda al POD gli stessi messaggi.
-let memBusy=false;
+let memBusy=false,lastBackup=null;
+$("saveBackup").onclick=()=>{if(lastBackup){saveFile(lastBackup.blob,lastBackup.name);log(podT("Scegli dove salvare {f}.",{f:lastBackup.name}))}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function memStatus(t){$("memStatus").textContent=t||""}
 function waitProg(p,ms){
@@ -908,7 +911,8 @@ $("backup").onclick=async()=>{
     for(let p=0;p<36;p++){memStatus(podT("Backup: canale {c} ({n} di 36)…",{c:pname(p+1),n:p+1}));parts.push(await dumpProgram(p))}
     const all=new Uint8Array(parts.reduce((n,d)=>n+d.length,0));let o=0;parts.forEach(d=>{all.set(d,o);o+=d.length});
     const name="arnoguitar-backup-"+new Date().toISOString().slice(0,10)+".syx";
-    saveFile(new Blob([all],{type:"application/octet-stream"}),name);
+    lastBackup={blob:new Blob([all],{type:"application/octet-stream"}),name};$("saveBackup").hidden=false;
+    saveFile(lastBackup.blob,name);
     memStatus(podTr("Backup completo: 36 canali."));
     log(podT("Backup completo: 36 canali ({n} byte). Scegli dove salvare {f}.",{n:all.length,f:name}));
   }catch(err){
@@ -961,6 +965,13 @@ $("restoreOk").onclick=async()=>{
 // Salvataggio file: nell'app iOS ci pensa l'app; in un browser per iPhone/iPad
 // (es. Web MIDI Browser) si usa il pannello Condividi > "Salva in File", se disponibile.
 function saveFile(blob,name){
+  // App iOS: il file passa direttamente all'app, che apre il pannello "Salva in File"
+  if(window.podNative&&window.podNative.save){
+    const fr=new FileReader();
+    fr.onload=()=>window.podNative.save(name,String(fr.result).split(",")[1]||"");
+    fr.onerror=()=>log(podTr("Non riesco a preparare il file da salvare."));
+    fr.readAsDataURL(blob);return;
+  }
   const link=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;
     document.body.appendChild(a);a.click();a.remove()};
   if(!window.podNative&&navigator.canShare){
