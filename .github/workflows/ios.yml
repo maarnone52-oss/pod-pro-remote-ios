@@ -20,7 +20,7 @@ on:
 jobs:
   verifica:
     name: Verifica
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -56,7 +56,7 @@ jobs:
   testflight:
     name: TestFlight
     needs: verifica
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       VERSIONE: ${{ github.event.inputs.versione || 'prova' }}
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
